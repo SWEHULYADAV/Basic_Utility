@@ -11,6 +11,27 @@ import time
 
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 
+def normalize_path_entry(path):
+    cleaned = os.path.expandvars((path or "").strip().strip('"'))
+    if not cleaned:
+        return ""
+    return os.path.normcase(os.path.normpath(cleaned))
+
+def path_contains_entry(path_value, candidate):
+    normalized_candidate = normalize_path_entry(candidate)
+    if not normalized_candidate:
+        return False
+
+    entries = [normalize_path_entry(entry) for entry in (path_value or "").split(os.pathsep)]
+    return normalized_candidate in {entry for entry in entries if entry}
+
+def append_to_process_path(path_entry):
+    current_process_path = os.environ.get("PATH", "")
+    if not path_contains_entry(current_process_path, path_entry):
+        os.environ["PATH"] = (
+            current_process_path + (os.pathsep if current_process_path else "") + path_entry
+        )
+
 def broadcast_env_change():
     try:
         HWND_BROADCAST = 0xFFFF
@@ -36,17 +57,18 @@ def add_to_path_ffmpeg(ffmpeg_bin):
             winreg.CloseKey(reg_key)
 
         # Update if needed
-        if ffmpeg_bin and ffmpeg_bin not in (current_path or ""):
+        if ffmpeg_bin and not path_contains_entry(current_path, ffmpeg_bin):
             new_path = (current_path + (";" if current_path and not current_path.endswith(";") else "") + ffmpeg_bin)
             reg_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE)
             winreg.SetValueEx(reg_key, "Path", 0, winreg.REG_EXPAND_SZ, new_path)
             winreg.CloseKey(reg_key)
-            # Update current process PATH and broadcast to other processes
-            os.environ["PATH"] = new_path
             broadcast_env_change()
             print(f"[+] Added {ffmpeg_bin} to user PATH.")
         else:
             print("[i] FFmpeg path already present in PATH.")
+
+        # Ensure the current process keeps its existing PATH entries and also sees FFmpeg immediately.
+        append_to_process_path(ffmpeg_bin)
     except Exception as e:
         print(f"[!] Could not modify PATH automatically: {e}")
         print(f"    Add manually: {ffmpeg_bin}")
