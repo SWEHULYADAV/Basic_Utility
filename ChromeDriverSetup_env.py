@@ -1,131 +1,122 @@
+import ctypes
 import os
-import platform
-import zipfile
-import requests
+import shutil
 import subprocess
 import sys
-from selenium import webdriver
-from webdriver_manager.chrome import ChromeDriverManager
+from pathlib import Path
 
-# Function to install necessary dependencies for local environment
-def install_dependencies_local():
+
+WINDOWS_ENV_KEY = r"Environment"
+
+
+def install_dependencies_local() -> None:
     try:
-        print("Checking and installing dependencies for Local environment...")
-        
-        # Check and install pip if necessary
+        print("Checking and installing dependencies for local environment...")
         subprocess.check_call([sys.executable, "-m", "ensurepip", "--upgrade"])
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "selenium", "webdriver-manager"]
+        )
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"Error installing dependencies: {exc}") from exc
 
-        # Install necessary dependencies (selenium, webdriver-manager, requests)
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "selenium", "webdriver-manager", "requests"])
 
-    except subprocess.CalledProcessError as e:
-        print(f"Error installing dependencies: {e}")
-        exit(1)
+def get_target_dir() -> Path:
+    if sys.platform == "win32":
+        local_app_data = os.getenv("LOCALAPPDATA")
+        if local_app_data:
+            return Path(local_app_data) / "chromedriver"
+        return Path.home() / "AppData" / "Local" / "chromedriver"
+    return Path.home() / ".local" / "bin"
 
-# Function to get the latest chromedriver version
-def get_latest_chromedriver_version():
+
+def broadcast_env_change() -> None:
+    if sys.platform != "win32":
+        return
+
     try:
-        response = requests.get("https://chromedriver.storage.googleapis.com/LATEST_RELEASE")
-        if response.status_code == 200:
-            return response.text.strip()
-        else:
-            print("Error fetching the latest chromedriver version")
-            exit(1)
-    except Exception as e:
-        print(f"Error fetching chromedriver version: {e}")
-        exit(1)
+        hwnd_broadcast = 0xFFFF
+        wm_settingchange = 0x001A
+        smto_abortifhung = 0x0002
+        result = ctypes.c_ulong()
+        ctypes.windll.user32.SendMessageTimeoutW(
+            hwnd_broadcast,
+            wm_settingchange,
+            0,
+            ctypes.c_wchar_p("Environment"),
+            smto_abortifhung,
+            5000,
+            ctypes.byref(result),
+        )
+    except Exception:
+        pass
 
-# Function to download the chromedriver zip file
-def download_chromedriver(version):
+
+def persist_windows_path(path_entry: Path) -> None:
+    if sys.platform != "win32":
+        return
+
+    import winreg
+
+    normalized_entry = str(path_entry)
+    reg_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, WINDOWS_ENV_KEY, 0, winreg.KEY_READ)
     try:
-        download_url = f"https://chromedriver.storage.googleapis.com/{version}/chromedriver_win32.zip"
-        response = requests.get(download_url)
-        if response.status_code == 200:
-            zip_filename = f"chromedriver_{version}.zip"
-            with open(zip_filename, 'wb') as file:
-                file.write(response.content)
-            print(f"Downloaded chromedriver zip: {zip_filename}")
-            return zip_filename
-        else:
-            print(f"Failed to download chromedriver version {version}")
-            exit(1)
-    except Exception as e:
-        print(f"Error downloading chromedriver: {e}")
-        exit(1)
+        current_path, _ = winreg.QueryValueEx(reg_key, "Path")
+    except FileNotFoundError:
+        current_path = ""
+    finally:
+        winreg.CloseKey(reg_key)
 
-# Function to extract the chromedriver zip file
-def extract_chromedriver(zip_filename, target_dir):
-    try:
-        with zipfile.ZipFile(zip_filename, 'r') as zip_ref:
-            zip_ref.extractall(target_dir)
-        print(f"Extracted chromedriver to {target_dir}")
-    except Exception as e:
-        print(f"Error extracting chromedriver: {e}")
-        exit(1)
+    existing_entries = [entry.strip().lower() for entry in current_path.split(";") if entry.strip()]
+    if normalized_entry.lower() in existing_entries:
+        return
 
-# Function to update the PATH environment variable
-def update_path(chromedriver_path):
-    try:
-        current_path = os.environ.get('PATH', '')
-        
-        # Check if the chromedriver path is already in PATH
-        if chromedriver_path not in current_path:
-            # Add the chromedriver path to the PATH
-            os.environ['PATH'] = current_path + os.pathsep + chromedriver_path
-            print(f"Updated PATH: {chromedriver_path}")
-        else:
-            print(f"PATH already contains: {chromedriver_path}")
-        
-        # Verify the update by printing the current PATH
-        print(f"Current PATH: {os.environ.get('PATH')}")
-    except Exception as e:
-        print(f"Error updating PATH: {e}")
-        exit(1)
+    new_path = (
+        current_path + (";" if current_path and not current_path.endswith(";") else "") + normalized_entry
+    )
+    reg_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, WINDOWS_ENV_KEY, 0, winreg.KEY_SET_VALUE)
+    winreg.SetValueEx(reg_key, "Path", 0, winreg.REG_EXPAND_SZ, new_path)
+    winreg.CloseKey(reg_key)
 
-# Function to set up chromedriver in local environment
-def setup_chromedriver_local():
-    # Step 1: Install necessary dependencies for local environment
+    os.environ["PATH"] = new_path
+    broadcast_env_change()
+
+
+def update_process_path(path_entry: Path) -> None:
+    current_entries = os.environ.get("PATH", "").split(os.pathsep)
+    normalized_entries = {entry.lower() for entry in current_entries if entry}
+    if str(path_entry).lower() not in normalized_entries:
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(path_entry)
+
+
+def install_chromedriver() -> Path:
+    from webdriver_manager.chrome import ChromeDriverManager
+
+    downloaded_driver = Path(ChromeDriverManager().install())
+    target_dir = get_target_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    target_name = "chromedriver.exe" if sys.platform == "win32" else "chromedriver"
+    target_path = target_dir / target_name
+    shutil.copy2(downloaded_driver, target_path)
+
+    update_process_path(target_dir)
+    if sys.platform == "win32":
+        persist_windows_path(target_dir)
+
+    return target_path
+
+
+def setup_chromedriver_local() -> None:
     install_dependencies_local()
+    driver_path = install_chromedriver()
 
-    # Step 2: Get the latest version of chromedriver
-    version = get_latest_chromedriver_version()
-    print(f"Latest chromedriver version: {version}")
-    
-    # Step 3: Download the chromedriver
-    zip_filename = download_chromedriver(version)
-    
-    # Step 4: Define a standard location for storing chromedriver (non-restricted directory)
-    system = platform.system()
-    
-    if system == 'Windows':
-        target_dir = r'C:\Tools\chromedriver'  # Change to any other directory where your user has write access
-    elif system == 'Darwin':  # macOS
-        target_dir = '/usr/local/bin'  # Standard location for executables
-    else:  # Linux
-        target_dir = '/usr/local/bin'  # Standard location for executables
+    if not driver_path.exists():
+        raise SystemExit(f"Error: ChromeDriver was not installed at {driver_path}")
 
-    # Ensure that target directory exists
-    if not os.path.exists(target_dir):
-        try:
-            os.makedirs(target_dir)
-        except PermissionError:
-            print(f"Permission error while creating directory: {target_dir}")
-            exit(1)
+    print(f"ChromeDriver installed successfully at: {driver_path}")
+    print(f"ChromeDriver directory added to PATH: {driver_path.parent}")
 
-    # Step 5: Extract the chromedriver to the defined directory
-    extract_chromedriver(zip_filename, target_dir)
-    
-    # Step 6: Get the chromedriver path and update PATH environment variable
-    chromedriver_path = os.path.abspath(os.path.join(target_dir, 'chromedriver.exe'))  # Adjusted for .exe
-    
-    # Check if chromedriver exists
-    if os.path.exists(chromedriver_path):
-        update_path(chromedriver_path)
-    else:
-        print(f"Error: Chromedriver not found at {chromedriver_path}")
-        exit(1)
 
-# Main function to run the setup
 if __name__ == "__main__":
-    print("Running in Local Environment")
+    print("Running in local environment")
     setup_chromedriver_local()

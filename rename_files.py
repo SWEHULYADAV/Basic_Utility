@@ -4,7 +4,7 @@ import sys
 def rename_files():
     # Current directory mein saare files list karo
     current_dir = os.getcwd()
-    files = [f for f in os.listdir(current_dir) if os.path.isfile(os.path.join(current_dir, f))]
+    files = sorted(f for f in os.listdir(current_dir) if os.path.isfile(os.path.join(current_dir, f)))
     
     # Script file ko exclude karo
     script_name = os.path.basename(__file__)

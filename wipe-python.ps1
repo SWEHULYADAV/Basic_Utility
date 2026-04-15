@@ -4,7 +4,8 @@
 # 1. Stop Python related processes
 # ==============================
 Write-Host "`n[1/8] Stopping Python processes..." -ForegroundColor Cyan
-Get-Process python*,py* -ErrorAction SilentlyContinue | Stop-Process -Force
+$pythonProcessNames = @("python", "pythonw", "py")
+Get-Process -Name $pythonProcessNames -ErrorAction SilentlyContinue | Stop-Process -Force
 
 # ==============================
 # 2. Uninstall Python via registry (MSI + EXE)
@@ -81,7 +82,27 @@ Write-Host "`n[6/8] Cleaning PATH variables..." -ForegroundColor Cyan
 foreach ($scope in "User","Machine") {
     $oldPath = [Environment]::GetEnvironmentVariable("Path",$scope)
     if ($oldPath) {
-        $newPath = ($oldPath -split ";" | Where-Object { $_ -notmatch "Python|pip|py" }) -join ";"
+        $pythonPathPatterns = @(
+            "\\Python\\",
+            "\\Python\d",
+            "\\Python Scripts\\",
+            "\\Programs\\Python",
+            "\\AppData\\Python",
+            "\\pylauncher\\",
+            "\\pipx\\bin",
+            "\\pipx\\venvs\\"
+        )
+
+        $newPathEntries = $oldPath -split ";" | Where-Object {
+            $entry = $_.Trim()
+            if (-not $entry) {
+                return $false
+            }
+
+            -not ($pythonPathPatterns | Where-Object { $entry -match $_ })
+        }
+
+        $newPath = $newPathEntries -join ";"
         [Environment]::SetEnvironmentVariable("Path",$newPath,$scope)
     }
 }
